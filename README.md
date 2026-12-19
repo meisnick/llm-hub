@@ -18,8 +18,8 @@ A 64 GB Apple-silicon machine can hold exactly one 27–36B model at a time, and
 engine differs per model: speculative MLX engines for one, `llama.cpp` for the next. Agent
 clients want a single provider with a model list. LLM Hub provides that:
 
-- **One endpoint, many engines.** `llama.cpp`, mtplx, TensorFold, or any
-  OpenAI-compatible server, behind one `/v1`.
+- **One endpoint, many engines.** `llama.cpp` (including native DFlash-2 & multimodal), oMLX,
+  mtplx, TensorFold, or any OpenAI-compatible server, behind one `/v1`.
 - **Auto-swap.** Request a model that isn't loaded and the router stops the current engine,
   starts the requested one, waits until it's healthy, then streams your request.
 - **Self-healing state.** The loaded model is whatever proxy reports its server `up`, so a
@@ -88,33 +88,32 @@ Open `http://<mac>:8090/` for the dashboard and point clients at `http://<mac>:8
 
 | `engine` | Server | Reasoning | Structured output | Notes |
 |---|---|---|---|---|
-| `llama.cpp` | `llama-server` | think tags split by the proxy (`--reasoning-format none`) | `json_schema` → GBNF rewrite | the default for GGUF models |
+| `llama.cpp` | `llama-server` | think tags split by the proxy (`--reasoning-format none`) | `json_schema` → GBNF rewrite | default for tag-based GGUF models; also reports DFlash-2 speculative stats in `/stats` |
+| `openai` | oMLX, `llama-server` (native PEG), vLLM, … | pre-split passthrough (auto-detects stray think tags) | native passthrough | use for oMLX (`Qwen4-35B-A3B`, `Inkling-2-Mini`) and `llama-server` models with native PEG parsers (`Muse-Glimmer-1.5-30B`); hoists tool-result images for VLMs |
 | `mtplx` | `mtplx serve` | pre-split by the engine | native (needs `llguidance`) | multi-token-prediction speculative decode; needs `--no-auth` |
 | `tensorfold` | `tensorfold serve` | pre-split by the engine | native (needs `tensorfold[grammar]`) | speculative drafts; reports acceptance stats |
-| `openai` | anything OpenAI-compatible | auto-detected | passed through | generic fallback |
 
 Per-engine flags, quirks and measured speeds: [docs/ENGINES.md](docs/ENGINES.md).
 
 ## Reference performance
 
-M2 Max, 64 GB, single user. Decode speeds are each engine's own `timings`:
+M2 Max, 64 GB, single user. Current active lineup — full history, retired models and tuning sweeps are tracked in [docs/MODELS_LOG.md](docs/MODELS_LOG.md):
 
-| Model | Engine | Quant | Context | Decode tok/s |
+| Model | Engine | Quant / Drafter | Context | Decode tok/s |
 |---|---|---|---|---|
-| Nemotron-3.5-Lightning-30B-A3B | llama.cpp | Q8_0 | 128K | ~65 |
-| K2-Horizon-7B | llama.cpp | Q4_K_M | 256K | ~57 |
-| TF-Qwen3.8-27B | TensorFold (DFlash2 drafter) | MLX 4-bit | 64K | ~36–60 |
-| K2-Horizon-MoVA-36B-A4B | llama.cpp | Q4_K_M | 128K | ~49 |
-| MTPLX-Qwen3.8-27B | mtplx (MTP) | FP16 | 256K | ~30–40 |
-| Qwen3.8-27B / Qwopus3.8-27B | llama.cpp | Q4_K_M | 128K | ~17 |
+| Qwen4-35B-A3B | oMLX (`openai`) | oQ4e-mtp + DFlash-2 | 128K | **~73–84** (bursts 100+) |
+| Nemotron-3.5-Lightning-30B | llama.cpp | Q8_0 | 128K | **~65–69** |
+| Muse-Glimmer-1.5-30B | llama.cpp (`openai`) | UD-Q4_K_XL + DFlash-2 (`n_max=7`) + BF16 mmproj | 256K | **~38–45** code/math/tools · **~23** prose |
+| Inkling-2-Mini | oMLX (`openai`) | oQ4e-mtp (MTP) | 128K | **~27–49** |
+| Qwen3.8-27B-Uncensored | llama.cpp | Q4_K_M | 128K | **~17** |
 
-Speculative engines (mtplx, TensorFold) are about 2× faster than plain llama.cpp on the
-same 27B weights for predictable prose; the gap shrinks on code and unpredictable output.
+DFlash-2 speculative drafting doubles dense 30B code decode on Metal (`38.5` vs `19.0` tok/s on Muse Glimmer 1.5 at `--spec-draft-n-max 7`), while MoE models with MTP/DFlash-2 push 70–85+ tok/s.
 
 ## Documentation
 
 | Doc | What's in it |
 |---|---|
+| [MODELS_LOG.md](docs/MODELS_LOG.md) | evolving changelog of active & retired models, engine upgrades, tuning sweeps and measured speeds |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | request flow, auto-swap, self-healing, the proxy pipeline, HTTP API |
 | [CONFIGURATION.md](docs/CONFIGURATION.md) | every `hub.json` key, placeholders, adding a model |
 | [ENGINES.md](docs/ENGINES.md) | llama.cpp / mtplx / TensorFold flags, quirks, memory sizing |

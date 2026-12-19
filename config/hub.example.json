@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy to ~/.config/llmhub/hub.json and edit. Keys starting with _ are ignored. See docs/CONFIGURATION.md.",
+  "_comment": "Copy to ~/.config/llmhub/hub.json and edit. Keys starting with _ are ignored. See docs/CONFIGURATION.md and docs/MODELS_LOG.md.",
 
   "listen_host": "0.0.0.0",
   "listen_port": 8090,
@@ -7,37 +7,43 @@
   "launchd_prefix": "local.llmhub",
   "server_plist_dir": "~/.config/llmhub/launchd",
   "python": "/usr/bin/python3",
-  "load_timeout": 180,
+  "load_timeout": 240,
   "default_model": null,
   "temp_command": null,
   "session_log": false,
 
   "models": [
     {
-      "id": "TF-Qwen3.8-27B",
-      "key": "tf-qwen",
-      "engine": "tensorfold",
-      "params": "27B",
-      "size": "19.9 GB",
-      "server_port": 8089,
-      "proxy_port": 8096,
-      "cwd": "~/TensorFold",
-      "command": ["~/TensorFold/.venv/bin/tensorfold", "serve", "Vontra/Qwen3.8-27B-MLX-4bit",
-                  "--drafter", "auto", "--host", "127.0.0.1", "--port", "{port}",
-                  "--context", "65536", "--name", "TF-Qwen3.8-27B", "--no-update-check"]
+      "id": "Muse-Glimmer-1.5-30B",
+      "key": "glimmer",
+      "engine": "openai",
+      "params": "30B",
+      "size": "21.4 GB",
+      "server_port": 8103,
+      "proxy_port": 8104,
+      "_comment": "Unsloth UD-Q4_K_XL (INT4 QAT) + DFlash-2 Q4_K_M drafter (n_max=7 hits Metal 8-col tile) + BF16 vision/video mmproj. engine=openai uses llama-server native Muse PEG parser and json_schema.",
+      "env": {"DYLD_LIBRARY_PATH": "~/llama.cpp/build/bin"},
+      "command": ["~/llama.cpp/build/bin/llama-server",
+                  "-m", "~/models/Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+                  "--mmproj", "~/models/Muse-Glimmer-1.5-30B-GGUF/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf",
+                  "-md", "~/models/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+                  "--spec-draft-ngl", "999", "--spec-draft-n-max", "7",
+                  "--alias", "Muse-Glimmer-1.5-30B", "--host", "127.0.0.1", "--port", "{port}",
+                  "-c", "262144", "-ngl", "999", "--parallel", "1", "-b", "2048", "-ub", "2048",
+                  "-fa", "on", "--temp", "1.0", "--top-p", "0.95", "--top-k", "64",
+                  "--reasoning-effort", "high", "--metrics"]
     },
     {
-      "id": "MTPLX-Qwen3.8-27B",
-      "key": "mtplx",
-      "engine": "mtplx",
-      "params": "27B",
-      "size": "21.0 GB",
-      "server_port": 8088,
-      "proxy_port": 8095,
-      "command": ["/opt/homebrew/bin/mtplx", "serve",
-                  "--model", "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed-FP16",
-                  "--port", "{port}", "--preserve-thinking", "off",
-                  "--tool-prompt-mode", "native", "--no-auth"]
+      "id": "Qwen4-35B-A3B",
+      "key": "qwen4",
+      "engine": "openai",
+      "params": "35B-A3B",
+      "size": "32.8 GB",
+      "server_port": 8101,
+      "proxy_port": 8102,
+      "_comment": "oMLX 0.8.6+ venv; model-dir holds a symlink Qwen4-35B-A3B -> ~/models/Qwen4-35B-A3B-oQ4e-mtp (DFlash2 + qwen4_ple_ssd_offload in ~/.omlx/model_settings.json).",
+      "command": ["~/omlx/bin/omlx", "serve", "--model-dir", "~/.config/llmhub/omlx-qwen4-models",
+                  "--host", "127.0.0.1", "--port", "{port}", "--headless", "--hot-cache-max-size", "8GB"]
     },
     {
       "id": "Nemotron-3.5-Lightning-30B",
@@ -55,19 +61,16 @@
                   "-fa", "on", "--reasoning-format", "none", "--metrics"]
     },
     {
-      "id": "Qwopus3.8-27B-Flash",
-      "key": "qwopus",
-      "engine": "llama.cpp",
-      "params": "27B",
-      "size": "16.8 GB",
-      "server_port": 8087,
-      "proxy_port": 8094,
-      "env": {"DYLD_LIBRARY_PATH": "~/llama.cpp/build/bin"},
-      "command": ["~/llama.cpp/build/bin/llama-server",
-                  "-m", "~/models/Qwopus3.8-27B-Flash-MTP-Q4_K_M.gguf",
-                  "--alias", "Qwopus3.8-27B-Flash", "--host", "127.0.0.1", "--port", "{port}",
-                  "-c", "131072", "-ngl", "999", "--parallel", "1", "-b", "2048", "-ub", "2048",
-                  "-fa", "on", "--reasoning-format", "none", "--metrics"]
+      "id": "Inkling-2-Mini",
+      "key": "inkling",
+      "engine": "openai",
+      "params": "26B-A3B",
+      "size": "15.7 GB",
+      "server_port": 8099,
+      "proxy_port": 8100,
+      "_comment": "oMLX 0.8.2 venv; model-dir holds a symlink Inkling-2-Mini -> ~/models/Inkling-2-Mini-oQ4e-mtp.",
+      "command": ["~/omlx082/bin/omlx", "serve", "--model-dir", "~/.config/llmhub/omlx-models",
+                  "--host", "127.0.0.1", "--port", "{port}"]
     },
     {
       "id": "Qwen3.8-27B-Uncensored",
@@ -83,36 +86,6 @@
                   "--alias", "Qwen3.8-27B-Uncensored", "--host", "127.0.0.1", "--port", "{port}",
                   "-c", "131072", "-ngl", "999", "--parallel", "1", "-b", "2048", "-ub", "2048",
                   "-fa", "on", "--reasoning-format", "none", "--metrics"]
-    },
-    {
-      "id": "K2-Horizon-MoVA-36B",
-      "key": "36b",
-      "engine": "llama.cpp",
-      "params": "36B-A4B",
-      "size": "21.0 GB",
-      "server_port": 8085,
-      "proxy_port": 8092,
-      "env": {"DYLD_LIBRARY_PATH": "~/llama.cpp/build/bin"},
-      "command": ["~/llama.cpp/build/bin/llama-server",
-                  "-m", "~/models/K2-Horizon-MoVA-36B-A4B-Q4_K_M.gguf",
-                  "--alias", "K2-Horizon-MoVA-36B", "--host", "127.0.0.1", "--port", "{port}",
-                  "-c", "131072", "-ngl", "999", "--parallel", "1", "-b", "2048", "-ub", "2048",
-                  "-fa", "on", "--reasoning-format", "none", "--reasoning-effort", "high", "--metrics"]
-    },
-    {
-      "id": "K2-Horizon-7B",
-      "key": "7b",
-      "engine": "llama.cpp",
-      "params": "7B",
-      "size": "5.2 GB",
-      "server_port": 8081,
-      "proxy_port": 8091,
-      "env": {"DYLD_LIBRARY_PATH": "~/llama.cpp/build/bin"},
-      "command": ["~/llama.cpp/build/bin/llama-server",
-                  "-m", "~/models/K2-Horizon-7B-Q4_K_M.gguf",
-                  "--alias", "K2-Horizon-7B", "--host", "127.0.0.1", "--port", "{port}",
-                  "-c", "262144", "-ngl", "999", "--parallel", "1", "-b", "2048", "-ub", "2048",
-                  "-fa", "on", "--reasoning-format", "none", "--reasoning-effort", "high", "--metrics"]
     }
   ]
 }

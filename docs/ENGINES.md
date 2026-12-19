@@ -28,14 +28,52 @@ Notes:
 - Some llama.cpp builds reject `response_format: json_schema` ("Failed to initialize
   samplers"). The proxy rewrites simple schemas to a GBNF grammar, so client title
   generation keeps working.
-- Chat templates disagree on accepted `reasoning_effort` values. The proxy reads them live
-  from `/props`.
+- Chat templates disagree on accepted `reasoning_effort` values. The proxy reads
+  `chat_template_caps.reasoning_effort_levels` (and falls back to regex on `chat_template`)
+  live from `/props`. When a template has no `enable_thinking` switch (such as Muse Glimmer
+  1.5), `"none"` is clamped to the lowest supported level (`"low"`) so `llama-server` never
+  silently falls back to `xhigh`.
+- **DFlash-2 speculative decoding + native PEG parsers (`Muse-Glimmer-1.5-30B`)**: models
+  whose chat format uses structured recipients/XML tool calls (`to=self`/`to=user` +
+  `<atem:function_calls>`) instead of `<think>` tags should omit `--reasoning-format none`
+  and set `"engine": "openai"` in `hub.json` so `llama-server`'s native PEG parser splits
+  reasoning, parses tools, and enforces `response_format: json_schema` natively. Add a
+  DFlash-2 drafter with `-md <dflash.gguf> --spec-draft-ngl 999 --spec-draft-n-max 7`. On
+  Apple Silicon Metal, **`n_max=7` (verify batch 8)** hits the 8-column `mul_mv` sweet spot
+  (**38.5 tok/s** code / **22.7 tok/s** prose vs 19.0 baseline); `n_max >= 8` drops off
+  sharply. The proxy also surfaces `llama-server`'s `draft_n` / `draft_n_accepted` in `/stats`.
 - **Hybrid Mamba/attention MoE models** (Nemotron-3.5-Lightning-30B-A3B, `NEMOTRON_H_MOE`)
   run on mainline. Only the attention layers keep a KV cache, so 128K of context costs
   far less memory than on a dense transformer. Its Q8_0 file is 33.6 GB, needs about 39 GB
-  resident at 128K, and decodes at about 65 tok/s (3B active parameters). Thinking is on by
-  default; `reasoning_effort: none` turns it off. NVIDIA recommends temperature 1.0 and
-  top_p 0.95.
+  resident at 128K, and decodes at about 65–69 tok/s (3B active parameters, ~860–890 tok/s
+  prefill). Thinking is on by default; `reasoning_effort: none` turns it off. NVIDIA
+  recommends temperature 1.0 and top_p 0.95.
+
+## oMLX (`engine: "openai"`)
+
+[oMLX](https://github.com/jundot/omlx) serves MLX models with MTP/DFlash-2 speculative
+decoding, prefix caching, and SSD/PLE offloading on Apple Silicon.
+
+```
+omlx serve --model-dir ~/.config/llmhub/omlx-qwen4-models --host 127.0.0.1 --port {port}
+           --headless --hot-cache-max-size 8GB
+```
+
+- Point `--model-dir` at a dedicated per-model directory containing a symlink named after the
+  model's hub `id` (e.g. `Qwen4-35B-A3B -> ~/models/Qwen4-35B-A3B-oQ4e-mtp`) so each launchd
+  server exposes only that one model.
+- Configure per-model options (`trust_remote_code`, `dflash_enabled`, `dflash_draft_model`,
+  `qwen4_ple_ssd_offload`, `mtp_enabled`) in `~/.omlx/model_settings.json` and set
+  `hot_cache_only: true` in `~/.omlx/settings.json` for fast RAM-only prefix cache hits with
+  zero SSD writes.
+- oMLX flattens `role == "tool"` multimodal lists to text, silently dropping `image_url`
+  parts. `llm_proxy.py` automatically hoists tool-result images into a trailing synthetic
+  `role == "user"` message so VLM tool loops still see returned images without busting the
+  prefix cache.
+- Measured on M2 Max 64 GB: **Qwen4-35B-A3B** (`oMLX 0.8.6rc2` + DFlash-2) runs **73–84 tok/s**
+  sustained (bursts 100+ tok/s, warm TTFT 0.6–1.4s at 2–3.8K prompts); **Inkling-2-Mini**
+  (`oMLX 0.8.2`, 26B-A3B MTP) runs **27–49 tok/s** across 12K–25K contexts (used here because
+  `llama.cpp` Metal hung on that architecture).
 
 ## mtplx (`engine: "mtplx"`)
 
@@ -83,20 +121,21 @@ tensorfold serve <mlx-repo> --drafter auto --host 127.0.0.1 --port {port}
 
 ## Generic (`engine: "openai"`)
 
-Any OpenAI-compatible server (oMLX, LM Studio, vLLM, …). Reasoning handling auto-detects
-per turn: if `reasoning_content` deltas appear, they're passed through; otherwise think
-tags in `content` are split. `response_format` gets the llama.cpp GBNF rewrite, so set
-`engine` precisely if your server handles schemas natively.
+Any OpenAI-compatible server (oMLX, `llama-server` with native PEG parsing, LM Studio,
+vLLM, …). Reasoning handling passes pre-split `reasoning_content` through and routes any
+stray `<think>` tags inside `content` to `reasoning_content`. `response_format` is passed
+through natively without GBNF rewriting, and tool-result `image_url` parts are hoisted into a
+trailing user message for VLM compatibility.
 
 ## Memory sizing (one model at a time)
 
 | Model class | Resident (approx.) |
 |---|---|
-| 7B Q4 | 5 GB + KV |
-| 27B Q4 GGUF | 16–17 GB + KV |
-| 27B MLX (mtplx/TensorFold) | 19–21 GB + paged KV |
-| 36B-A4B MoE Q4 | 21 GB + ~191 KB/token (F16 KV) → ~45 GB at 128K |
-| 30B-A3B hybrid Mamba MoE Q8 | ~39 GB at 128K |
+| 26B-A3B MoE oMLX 4-bit (`Inkling-2-Mini`) | ~16 GB + paged KV |
+| 27B dense Q4 GGUF (`Qwen3.8-27B`) | 16–17 GB + KV |
+| 30B dense INT4 QAT + DFlash-2 + BF16 mmproj (`Muse-Glimmer-1.5-30B`) | **~24.4 GiB at 256K** (13/52 global attn layers ≈ 13 KiB/tok) |
+| 35B-A3B MoE oMLX 4-bit + DFlash-2 (`Qwen4-35B-A3B`) | ~33 GB + up to 8 GB RAM hot cache |
+| 30B-A3B hybrid Mamba MoE Q8 (`Nemotron-3.5-Lightning`) | ~39 GB at 128K |
 
 By default macOS lets the GPU wire only part of RAM. Raise the limit for big contexts (see
 [OPERATIONS.md](OPERATIONS.md#metal-wired-memory-limit)).

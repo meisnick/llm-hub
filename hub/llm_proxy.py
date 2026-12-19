@@ -111,30 +111,56 @@ def upstream_up():
 
 # ---- per-model reasoning_effort support, read live from the upstream chat template ----
 # Templates validate effort differently, e.g.
-#   K2-Horizon : "Supported values: high, medium, low"
-#   Qwen3.8    : "Supported types are xhigh (default), medium, and low"
-# so we read GET /props -> chat_template and parse the allowed set (cached 30s).
+#   K2-Horizon   : "Supported values: high, medium, low"
+#   Qwen3.8      : "Supported types are xhigh (default), medium, and low"
+#   Muse-Glimmer : "Expected one of: low, medium, high, xhigh." (no enable_thinking; "none" falls back to xhigh!)
+# Newer llama-server builds also expose chat_template_caps.reasoning_effort_levels in GET /props.
 EFFORT_RANK = {"minimal": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4}
-_eff = {"t": 0.0, "set": None, "known": False}
-def supported_efforts():
+_eff = {"t": 0.0, "set": None, "can_disable": True, "known": False}
+
+def parse_template_efforts(props):
+    """Extract (allowed_efforts_or_None, can_disable_thinking) from a /props payload."""
+    tmpl = (props or {}).get("chat_template") or ""
+    caps = (props or {}).get("chat_template_caps") or {}
+    raw_levels = caps.get("reasoning_effort_levels") or []
+    s = {v for v in raw_levels if v in EFFORT_RANK} or None
+    if not s and tmpl:
+        m = re.search(r"(?:Supported (?:values|types)|Expected one of)[^\n'\"]{0,120}", tmpl)
+        if m:
+            found = set(re.findall(r"\b(minimal|low|medium|high|xhigh)\b", m.group(0)))
+            s = found or None
+    # Non-llama servers don't expose chat_template -> assume "none" works as before.
+    # For templates with explicit levels and no enable_thinking switch (e.g. Muse Glimmer 1.5),
+    # sending reasoning_effort="none" causes llama-server to strip it and fall back to the
+    # template default (xhigh), so clamp "none" to the lowest supported level instead.
+    can_disable = (not tmpl) or ("enable_thinking" in tmpl) or ("none" in raw_levels)
+    return s, can_disable
+
+def _refresh_efforts():
     now = time.time()
     if _eff["known"] and now - _eff["t"] < 30.0:
-        return _eff["set"]
-    s, known = None, False
+        return
+    s, can_disable, known = None, True, False
     try:
         c = http.client.HTTPConnection(UP_HOST, UP_PORT, timeout=2)
         c.request("GET", "/props"); r = c.getresponse(); raw = r.read(); c.close()
         if r.status == 200:
-            tmpl = json.loads(raw).get("chat_template") or ""
+            s, can_disable = parse_template_efforts(json.loads(raw))
             known = True
-            m = re.search(r"Supported (?:values|types)[^\n'\"]{0,120}", tmpl)
-            if m:
-                found = set(re.findall(r"\b(minimal|low|medium|high|xhigh)\b", m.group(0)))
-                s = found or None
     except Exception:
         pass
-    _eff.update(t=now, set=s, known=known)
-    return s
+    _eff.update(t=now, set=s, can_disable=can_disable, known=known)
+
+def supported_efforts():
+    _refresh_efforts()
+    return _eff["set"]
+
+def can_disable_thinking():
+    _refresh_efforts()
+    return _eff["can_disable"]
+
+def min_effort(allowed):
+    return min(allowed, key=lambda a: EFFORT_RANK.get(a, 99)) if allowed else "none"
 
 def map_effort(req, allowed):
     # nearest supported level; ties prefer MORE thinking
@@ -314,6 +340,61 @@ def schema_to_gbnf(schema):
 def sse(obj):
     return ("data: " + json.dumps(obj, separators=(",", ":")) + "\n\n").encode("utf-8")
 
+_TOOL_MEDIA_TYPES = frozenset({"image_url", "input_image", "image"})
+
+def hoist_tool_images(messages):
+    """Hoist image parts out of role=='tool' messages into a synthetic role=='user'
+    message immediately after each contiguous run of tool messages.
+
+    oMLX's extract_multimodal_content() flattens role=='tool' list content to text only,
+    silently dropping image_url parts (so vision tools using native tool-result images
+    never reach the VLM). Hoisting after the contiguous tool run preserves tool_call_id
+    adjacency and is deterministic across turns so prefix caching stays intact.
+    """
+    if not isinstance(messages, list):
+        return messages, 0
+    out = []
+    pending = []
+    hoisted = 0
+
+    def _flush():
+        nonlocal pending
+        if pending:
+            out.append({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "[Image(s) returned by tool call(s) above]"},
+                    *pending,
+                ],
+            })
+            pending = []
+
+    for m in messages:
+        if isinstance(m, dict) and m.get("role") == "tool":
+            c = m.get("content")
+            if isinstance(c, list):
+                media = [p for p in c if isinstance(p, dict) and p.get("type") in _TOOL_MEDIA_TYPES]
+                if media:
+                    texts = []
+                    for part in c:
+                        if isinstance(part, str):
+                            if part.strip():
+                                texts.append(part)
+                        elif isinstance(part, dict) and part.get("type") not in _TOOL_MEDIA_TYPES:
+                            t = part.get("text")
+                            if isinstance(t, str) and t.strip():
+                                texts.append(t)
+                    m = dict(m)
+                    m["content"] = "\n".join(texts)
+                    pending.extend(media)
+                    hoisted += len(media)
+            out.append(m)
+        else:
+            _flush()
+            out.append(m)
+    _flush()
+    return (out, hoisted) if hoisted else (messages, 0)
+
 def cors(h):
     h.send_header("Access-Control-Allow-Origin", "*")
 
@@ -376,10 +457,13 @@ class H(http.server.BaseHTTPRequestHandler):
                         re_norm = "medium"
 
                     # Clamp to what THIS upstream's template actually accepts (read live).
-                    if re_norm != "none" and not is_mtplx:
-                        want = "xhigh" if re_str in ("xhigh", "max", "ultra") else re_norm
+                    if not is_mtplx:
                         allowed = supported_efforts()
-                        if allowed:
+                        if re_norm == "none":
+                            if allowed and not can_disable_thinking():
+                                re_norm = min_effort(allowed)
+                        elif allowed:
+                            want = "xhigh" if re_str in ("xhigh", "max", "ultra") else re_norm
                             re_norm = map_effort(want, allowed)
 
                     j["reasoning_effort"] = re_norm
@@ -396,17 +480,18 @@ class H(http.server.BaseHTTPRequestHandler):
                 rf = j.get("response_format")
                 if isinstance(rf, dict) and rf.get("type") in ("json_schema", "json_object"):
                     # structured calls want JSON directly, not a think trace that eats
-                    # the token budget -> disable thinking
+                    # the token budget -> disable thinking (or clamp to minimum supported effort)
                     ctk = j.get("chat_template_kwargs") or {}
                     ctk["enable_thinking"] = False
                     j["chat_template_kwargs"] = ctk
-                    j["reasoning_effort"] = "none"
+                    allowed = supported_efforts() if not is_mtplx else None
+                    j["reasoning_effort"] = min_effort(allowed) if (allowed and not can_disable_thinking()) else "none"
                     if is_mtplx: j["reasoning"] = "off"
                     gbnf = None
                     if is_mtplx or is_tf:
                         # mtplx/TensorFold ignore GBNF but enforce response_format natively
                         # (needs llguidance / tensorfold[grammar] in their venvs) -> pass through
-                        log(f"[rewrite] {rf.get('type')} passthrough + reasoning off ({'mtplx' if is_mtplx else 'tf'})")
+                        log(f"[rewrite] {rf.get('type')} passthrough + reasoning={j['reasoning_effort']} ({'mtplx' if is_mtplx else 'tf'})")
                     else:
                         if rf.get("type") == "json_schema":
                             gbnf = schema_to_gbnf((rf.get("json_schema") or {}).get("schema"))
@@ -417,6 +502,12 @@ class H(http.server.BaseHTTPRequestHandler):
                         else:
                             j["response_format"] = {"type": "json_object"}
                             log(f"[rewrite] -> json_object + enable_thinking:false ({self.path})")
+                msgs = j.get("messages")
+                if isinstance(msgs, list):
+                    new_msgs, n_hoisted = hoist_tool_images(msgs)
+                    if n_hoisted:
+                        j["messages"] = new_msgs
+                        log(f"[vision] hoisted {n_hoisted} image(s) from tool result(s) into user message (model={MODEL})")
                 body = json.dumps(j).encode("utf-8")
             except Exception as e:
                 log(f"[req rewrite err] {e}")
@@ -726,6 +817,14 @@ class H(http.server.BaseHTTPRequestHandler):
                             "rounds": spec_data.get("rounds"),
                             "drafted": spec_data.get("drafted"),
                             "accepted": spec_data.get("accepted"),
+                        }
+                    elif tg.get("draft_n"):
+                        dn = int(tg["draft_n"])
+                        da = int(tg.get("draft_n_accepted") or 0)
+                        last_obj["speculative"] = {
+                            "acceptance_rate": round(da / dn, 3) if dn else 0.0,
+                            "drafted": dn,
+                            "accepted": da,
                         }
                     STATS["last"] = last_obj
                     STATS["totals"]["turns"] += 1

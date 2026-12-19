@@ -67,6 +67,22 @@ class EffortTest(unittest.TestCase):
     def test_unknown_template(self):
         self.assertEqual(P.map_effort("high", None), "high")
 
+    def test_parse_template_caps_glimmer(self):
+        props = {
+            "chat_template": "Expected one of: low, medium, high, xhigh.",
+            "chat_template_caps": {"reasoning_effort_levels": ["low", "medium", "high", "xhigh"]},
+        }
+        allowed, can_disable = P.parse_template_efforts(props)
+        self.assertEqual(allowed, {"low", "medium", "high", "xhigh"})
+        self.assertFalse(can_disable)
+        self.assertEqual(P.min_effort(allowed), "low")
+
+    def test_parse_template_with_enable_thinking(self):
+        props = {"chat_template": "{% if enable_thinking %}Supported values: high, medium, low{% endif %}"}
+        allowed, can_disable = P.parse_template_efforts(props)
+        self.assertEqual(allowed, {"low", "medium", "high"})
+        self.assertTrue(can_disable)
+
 
 class GbnfTest(unittest.TestCase):
     def test_simple_object(self):
