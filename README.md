@@ -101,7 +101,7 @@ M2 Max, 64 GB, single user. Current active lineup — full history, retired mode
 
 | Model | Engine | Quant / Drafter | Context | Decode tok/s |
 |---|---|---|---|---|
-| Qwen4-35B-A3B | oMLX (`openai`) | oQ4e-mtp + DFlash-2 | 128K | **~73–84** (bursts 100+) |
+| Qwen4-35B-A3B | oMLX `0.8.7` (`openai`) | oQ4e-mtp + DFlash-2 | 128K | **~80–102** |
 | Nemotron-3.5-Lightning-30B | llama.cpp | Q8_0 | 128K | **~65–69** |
 | Muse-Glimmer-1.5-30B | llama.cpp (`openai`) | UD-Q4_K_XL + DFlash-2 (`n_max=7`) + BF16 mmproj | 256K | **~38–45** code/math/tools · **~23** prose |
 | Inkling-2-Mini | oMLX (`openai`) | oQ4e-mtp (MTP) | 128K | **~27–49** |

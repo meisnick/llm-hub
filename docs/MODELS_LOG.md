@@ -6,15 +6,15 @@ All measurements are single-user on an **Apple M2 Max (64 GB unified memory, 400
 
 ---
 
-## Current Active Lineup (as of 2026-12-18)
+## Current Active Lineup (as of 2026-12-20)
 
 | Model | Engine | Quant / Drafter | Context | Disk / RSS | Prefill | Decode | Role |
 |---|---|---|---|---|---|---|---|
-| **Qwen4-35B-A3B** | oMLX `0.8.6rc2` (`openai`) | `oQ4e-mtp` + DFlash-2 (`qwen4_ple_ssd_offload`, 8 GB RAM hot cache) | 128K | 33.5 GB | — (0.6–1.4s warm TTFT @ 2–3.8K) | **~73–84 tok/s** (bursts 100+) | Fast daily driver & tool-use MoE |
-| **Nemotron-3.5-Lightning-30B** | llama.cpp `1.2.0-dev` | `Q8_0` (hybrid Mamba/attn MoE, 3B active) | 128K | 31 GB / ~39 GiB | **~855–888 tok/s** | **~65–69 tok/s** | High-precision fast reasoning & prefill |
-| **Muse-Glimmer-1.5-30B** | llama.cpp `1.2.0-dev` (`openai`) | `UD-Q4_K_XL` (INT4 QAT) + DFlash-2 `Q4_K_M` (`n_max=7`) + `BF16` vision/video `mmproj` | 256K | 21.4 GB / 24.4 GiB | **~170 tok/s** (0.85s warm TTFT @ 2.2K) | **~38–45 tok/s** code/math/tools · **~23 tok/s** prose | Heavy agentic coding, long context, vision/video |
+| **Qwen4-35B-A3B** | oMLX `0.8.7` (`openai`) | `oQ4e-mtp` + DFlash-2 (`qwen4_ple_ssd_offload`, 8 GB RAM hot cache, `xgrammar`) | 128K | 33.5 GB | **~890 tok/s** (2.53s cold / **0.19s** warm TTFT @ 2.2K) | **~80–102 tok/s** (73–84 tok/s in multi-turn) | Fast daily driver & tool-use MoE |
+| **Nemotron-3.5-Lightning-30B** | llama.cpp `1.2.0-dev` (`6a72ead8`) | `Q8_0` (hybrid Mamba/attn MoE, 3B active) | 128K | 31 GB / ~39 GiB | **~855–888 tok/s** | **~65–69 tok/s** | High-precision fast reasoning & prefill |
+| **Muse-Glimmer-1.5-30B** | llama.cpp `1.2.0-dev` (`6a72ead8`, `openai`) | `UD-Q4_K_XL` (INT4 QAT) + DFlash-2 `Q4_K_M` (`n_max=7`) + `BF16` vision/video `mmproj` | 256K | 21.4 GB / 25.0 GiB | **~172 tok/s** (0.63s warm TTFT @ 2.2K) | **~35–42 tok/s** code/math/tools/vision · **~23 tok/s** prose | Heavy agentic coding, long context, vision/video |
 | **Inkling-2-Mini** | oMLX `0.8.2` (`openai`) | `oQ4e-mtp` (26B-A3B MoE + MTP) | 128K | 15.7 GB | 1.6–7s warm TTFT @ 12–25K | **~27–49 tok/s** | Compact multimodal / general MoE |
-| **Qwen3.8-27B-Uncensored** | llama.cpp `1.2.0-dev` | `Q4_K_M` (dense 27B) | 128K | 16.0 GB | — | **~17 tok/s** | Uncensored dense fallback |
+| **Qwen3.8-27B-Uncensored** | llama.cpp `1.2.0-dev` (`6a72ead8`) | `Q4_K_M` (dense 27B) | 128K | 16.0 GB | — | **~17 tok/s** | Uncensored dense fallback |
 
 ---
 
@@ -31,6 +31,36 @@ All measurements are single-user on an **Apple M2 Max (64 GB unified memory, 400
 ---
 
 ## Change & Benchmark Log
+
+### 2026-12-20 — `llama.cpp` (`6a72ead8`) vs `oMLX 0.8.7` Head-to-Head on Muse Glimmer 1.5; Qwen4 Upgraded to `oMLX 0.8.7`
+
+**`llama.cpp` Update (`e922afc6` → `6a72ead8`, +60 commits)**
+- Picked up BF16 accumulation in the `muse-glimmer` vision graph (`#35195`), Transformers-matching Glimmer video frame sampling (`#35170`), DFlash device feature-buffer checks (`#35226`), and Metal BF16/tiled-transpose updates (`#33989`, `#34426`).
+
+**Head-to-Head on M2 Max 64 GB: `llama.cpp` (`6a72ead8`) vs `oMLX 0.8.7` on `Muse-Glimmer-1.5-30B`**
+- Tested `seudonym/Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit` (17.4 GB lossless QAD repack) + `seudonym/Muse-Glimmer-1.5-30B-QAT-INT4-DFlash2-MLX-4bit` (1.87 GB) on `oMLX 0.8.7` (`mlx 0.32.5`, `mlx-vlm 0.8.1`, adaptive DFlash-2) directly against our `llama.cpp` (`UD-Q4_K_XL` + DFlash-2 `n_max=7` + BF16 `mmproj`) setup:
+
+| Workload (`t=1.0, top_p=0.95, top_k=64`) | `llama.cpp` (`6a72ead8`, `n_max=7`) | `oMLX 0.8.7` (`QAD-INT4` + DFlash-2) | Winner |
+|---|---:|---:|---|
+| Startup + ready | **16.3 s** | 37.2 s | **llama.cpp** |
+| Resident RSS | 25.0 GiB (256K ctx + BF16 `mmproj`) | **19.1 GiB** | **oMLX (-5.9 GiB)** |
+| Sampled coding (`TokenBucket`, `medium`) | **34.6 tok/s** · 10/10 PASS | 33.7 tok/s · 10/10 PASS | **llama.cpp** |
+| Greedy coding (LRU, `low`, `t=0`) | **38.5 tok/s** (50% accept) | 30.7–32.6 tok/s *(swept `b=4,6,7,8,auto`)* | **llama.cpp (+18–25%)** |
+| Sampled prose (`low`) | **23.2 tok/s** | 22.1–23.4 tok/s | Tie |
+| Math (`high`, `401`) | **38.5 tok/s** · PASS | 34.3 tok/s · PASS | **llama.cpp (+12%)** |
+| Parallel multi-tool (`medium`) | 37.8 tok/s · PASS (2/2) | **46.3–49.1 tok/s** · PASS (2/2) | **oMLX (+22–30%)** |
+| `json_schema` (`low`) | **27.0 tok/s** · PASS (native PEG enforced) | 30.0 tok/s *(unenforced without `xgrammar`; `xgrammar` hits `omlx#6739`)* | **llama.cpp** |
+| Vision — square / rect PNG (`low`) | **41.6 / 37.9 tok/s** · TTFT **1.06–1.10 s** | 27.8 / 30.4 tok/s · TTFT 2.15–2.56 s | **llama.cpp (+25–50%, 2× TTFT)** |
+| 2.2K cold prefill → warm cache hit | **172.3 tok/s** (12.67s → **0.63s** TTFT) | 129.1 tok/s (16.73s → 0.80s TTFT) | **llama.cpp (+33% PP)** |
+
+- **Takeaway (M2 Max vs M5 Max):** M5 Max's 70–90+ tok/s oMLX numbers rely on M5 Neural Accelerators (NAX) for `gs=64` Q4 verify batches and prefill. On pre-M5 silicon (M2 Max, no NAX), `llama.cpp`'s 8-column Metal `mul_mv` Q4_K kernel (`n_max=7`) wins on decode, prefill, vision, and schema enforcement. Kept `Muse-Glimmer-1.5-30B` on `llama.cpp` and purged the MLX test weights.
+
+**Upgraded: `Qwen4-35B-A3B` (`qwen4`) to `oMLX 0.8.7` (+ `xgrammar 0.2.9`)**
+- Moved `qwen4` from `oMLX 0.8.6rc2` → `oMLX 0.8.7` (`mlx 0.32.5`, `mlx-vlm 0.8.1`, `xgrammar 0.2.9`), keeping DFlash-2 + `qwen4_ple_ssd_offload` + 8 GB RAM hot cache; removed old `~/omlx086`.
+- `tools/check_hub.py`: **6/6 PASS** (`stream split` 0.7s, `tool call` 1.0s, `json_schema` 1.4s, `reasoning none` 0.2s).
+- Measured via live hub (`oMLX 0.8.7`): **102.4 tok/s** coding (0.29s TTFT), **92.0 tok/s** prose (0.22s TTFT), **~890 tok/s** 2.2K cold prefill (2.53s TTFT → **0.19s** warm cache hit, 80.1 tok/s decode).
+
+---
 
 ### 2026-12-18 — Muse Glimmer 1.5 30B (DFlash-2 + Vision), `llama.cpp` 1.2.0-dev, Proxy Updates, Hub Pruning
 

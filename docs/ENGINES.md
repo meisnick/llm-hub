@@ -70,10 +70,12 @@ omlx serve --model-dir ~/.config/llmhub/omlx-qwen4-models --host 127.0.0.1 --por
   parts. `llm_proxy.py` automatically hoists tool-result images into a trailing synthetic
   `role == "user"` message so VLM tool loops still see returned images without busting the
   prefix cache.
-- Measured on M2 Max 64 GB: **Qwen4-35B-A3B** (`oMLX 0.8.6rc2` + DFlash-2) runs **73–84 tok/s**
-  sustained (bursts 100+ tok/s, warm TTFT 0.6–1.4s at 2–3.8K prompts); **Inkling-2-Mini**
+- Measured on M2 Max 64 GB: **Qwen4-35B-A3B** (`oMLX 0.8.7` + DFlash-2 + `xgrammar`) runs
+  **80–102 tok/s** (warm TTFT 0.19s at 2.2K, cold prefill ~890 tok/s); **Inkling-2-Mini**
   (`oMLX 0.8.2`, 26B-A3B MTP) runs **27–49 tok/s** across 12K–25K contexts (used here because
-  `llama.cpp` Metal hung on that architecture).
+  `llama.cpp` Metal hung on that architecture). For dense 30B **Muse-Glimmer-1.5-30B** on
+  M2 Max (pre-M5, no NAX), `llama.cpp` (`n_max=7`) beat `oMLX 0.8.7` on 8/10 workloads — see
+  [MODELS_LOG.md](MODELS_LOG.md).
 
 ## mtplx (`engine: "mtplx"`)
 
