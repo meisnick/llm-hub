@@ -54,6 +54,34 @@ def candidate_paths(explicit=None):
     yield os.path.join(REPO, "config", "hub.json")
 
 
+def infer_context_length(m):
+    """Return explicit context_length, else parse common CLI context flags from command."""
+    explicit = m.get("context_length")
+    if isinstance(explicit, int) and not isinstance(explicit, bool) and explicit > 0:
+        return explicit
+    cmd = m.get("command") or []
+    flags = ("-c", "--ctx-size", "--context", "--max-model-len", "--max-context-window")
+    for i, tok in enumerate(cmd):
+        if not isinstance(tok, str):
+            continue
+        val = None
+        if tok in flags and i + 1 < len(cmd):
+            val = cmd[i + 1]
+        else:
+            for f in flags:
+                if tok.startswith(f + "="):
+                    val = tok.split("=", 1)[1]
+                    break
+        if val is not None:
+            try:
+                n = int(str(val))
+                if n > 0:
+                    return n
+            except ValueError:
+                pass
+    return None
+
+
 def load(explicit=None):
     """Return the parsed config with defaults applied and per-model fields validated."""
     path = None
@@ -94,6 +122,7 @@ def load(explicit=None):
         m.setdefault("env", {})
         m.setdefault("cwd", None)
         m.setdefault("upstream_host", "127.0.0.1")
+        m["context_length"] = infer_context_length(m)
         models.append(m)
     if not models:
         raise SystemExit("LLM Hub config: 'models' is empty")

@@ -275,7 +275,7 @@ def sysinfo():
     data = {
         "active_model": active,
         "models": [{"id": m["id"], "key": m["key"], "engine": m["engine"], "size": m["size"],
-                    "params": m["params"]} for m in CFG["models"]],
+                    "params": m["params"], "context_length": m.get("context_length")} for m in CFG["models"]],
         "session": sess,
         "alltime": allt,
         "memory": f"{gb(used)} used / {gb(free)} free",
@@ -286,6 +286,15 @@ def sysinfo():
     }
     data.update(_temps())
     return data
+
+
+def _model_card(m):
+    card = {"id": m["id"], "object": "model", "created": 1720000000, "owned_by": "llmhub"}
+    ctx = m.get("context_length")
+    if isinstance(ctx, int) and ctx > 0:
+        card["context_length"] = ctx
+        card["max_model_len"] = ctx
+    return card
 
 
 def cors(h):
@@ -313,9 +322,7 @@ class RouterHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/v1/models":
-            self._json(200, {"object": "list", "data": [
-                {"id": m["id"], "object": "model", "created": 1720000000, "owned_by": "llmhub"}
-                for m in CFG["models"]]})
+            self._json(200, {"object": "list", "data": [_model_card(m) for m in CFG["models"]]})
         elif path == "/sysinfo":
             try:
                 self._json(200, sysinfo())
