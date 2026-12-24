@@ -6,11 +6,11 @@ All measurements are single-user on an **Apple M2 Max (64 GB unified memory, 400
 
 ---
 
-## Current Active Lineup (as of 2026-12-20)
+## Current Active Lineup (as of 2026-12-23)
 
 | Model | Engine | Quant / Drafter | Context | Disk / RSS | Prefill | Decode | Role |
 |---|---|---|---|---|---|---|---|
-| **Qwen4-35B-A3B** | oMLX `0.8.7` (`openai`) | `oQ4e-mtp` + DFlash-2 (`qwen4_ple_ssd_offload`, 8 GB RAM hot cache, `xgrammar`) | 128K | 33.5 GB | **~890 tok/s** (2.53s cold / **0.19s** warm TTFT @ 2.2K) | **~80–102 tok/s** (73–84 tok/s in multi-turn) | Fast daily driver & tool-use MoE |
+| **Qwen4-35B-A3B** | oMLX `0.8.7` (`openai`) | `oQ4e-mtp` + DFlash-2 (`qwen4_ple_ssd_offload`, 8 GB RAM hot cache, `xgrammar`) | 128K | 33.5 GB / ~24 GB phys | **~807–890 tok/s** (2.5–3.3s cold / **0.19s** warm TTFT) | **~84–172 tok/s** (`144` code, `84` prose, `172` math) | Fast daily driver & tool-use MoE |
 | **Nemotron-3.5-Lightning-30B** | llama.cpp `1.2.0-dev` (`6a72ead8`) | `Q8_0` (hybrid Mamba/attn MoE, 3B active) | 128K | 31 GB / ~39 GiB | **~855–888 tok/s** | **~65–69 tok/s** | High-precision fast reasoning & prefill |
 | **Muse-Glimmer-1.5-30B** | llama.cpp `1.2.0-dev` (`6a72ead8`, `openai`) | `UD-Q4_K_XL` (INT4 QAT) + DFlash-2 `Q4_K_M` (`n_max=7`) + `BF16` vision/video `mmproj` | 256K | 21.4 GB / 25.0 GiB | **~172 tok/s** (0.63s warm TTFT @ 2.2K) | **~35–42 tok/s** code/math/tools/vision · **~23 tok/s** prose | Heavy agentic coding, long context, vision/video |
 | **Inkling-2-Mini** | oMLX `0.8.2` (`openai`) | `oQ4e-mtp` (26B-A3B MoE + MTP) | 128K | 15.7 GB | 1.6–7s warm TTFT @ 12–25K | **~27–49 tok/s** | Compact multimodal / general MoE |
@@ -31,6 +31,28 @@ All measurements are single-user on an **Apple M2 Max (64 GB unified memory, 400
 ---
 
 ## Change & Benchmark Log
+
+### 2026-12-23 — `erfanzar/inferrax` (`0.1.0`, Metal 4.0) vs `oMLX 0.8.7` Head-to-Head on `Qwen4-35B-A3B`
+
+Tested [erfanzar/inferrax](https://github.com/erfanzar/inferrax) (Rust + Metal 4.0/4.1 native SafeTensors engine, built cleanly on macOS 26.6.2 / SDK 26.5) head-to-head against our active `oMLX 0.8.7` (`mlx 0.32.5` + `xgrammar 0.2.9`) setup on our existing `Qwen4-35B-A3B-oQ4e-mtp` + `Qwen4-35B-A3B-Dflash2` weights (M2 Max 64 GB, single-user):
+
+| Workload (`Qwen4-35B-A3B-oQ4e-mtp`) | `oMLX 0.8.7` (+ DFlash-2) | `inferrax` (warm, no draft) | `inferrax` (warm, DFlash-2 `int4`) | `inferrax` (warm, `--quant mxfp4`) |
+|---|---:|---:|---:|---:|
+| Greedy coding (`t=0`, `none`, 487–512 tok) | **144.3 tok/s** (0.26s TTFT) | 44.7 tok/s (0.31s) | 44.4 tok/s (0.34s) | 47.1 tok/s (0.35s) |
+| Sampled coding (`t=0.7`, 768 tok) | **141.4 tok/s** (0.23s TTFT) | — | 17.8 tok/s *(cold pass 1)* | — |
+| Greedy prose (`t=0`, 400 tok) | **83.9 tok/s** (0.24s TTFT) | 43.9 tok/s (0.26s) | 19.5 tok/s (0.29s) | 47.7 tok/s (0.28s) |
+| Math reasoning (`low`, `401`) | **172.1 tok/s** (0.25s) · PASS | 44.6 tok/s (0.35s) · PASS | 48.0 tok/s (0.37s) · PASS | 47.3 tok/s (0.39s) · PASS |
+| 2.68K cold prefill | **~807 tok/s** (3.32s TTFT, 99.2 dec) | ~638 tok/s (4.20s, 36.9 dec) | ~616 tok/s (4.35s, 38.4 dec) | ~404 tok/s (6.63s, 38.9 dec) |
+| 2.67K warm prefix cache (`[sys, user2]`) | 3.09s *(missed; 138.3 dec)* | **0.20s** *(2646 cached; 37.3 dec)* | **0.24s** *(2646 cached; 45.7 dec)* | **0.22s** *(2646 cached; 39.1 dec)* |
+| Parallel 2-tool call | **103.2 tok/s** (0.53s) · 2/2 | — | 26.6 tok/s *(pass 1)* · 2/2 | — |
+| `json_schema` | **PASS (`xgrammar` enforced)** · 0.21s | — | PASS *(prompt-only, no grammar)* · 0.73s | — |
+| Vision (`128×128` PNG) | **0.38s TTFT** · PASS | — | 1.12s TTFT · PASS | — |
+| Peak physical footprint | 24 GB | **21 GB** | 22 GB | **20 GB** |
+
+- **Root cause & takeaway:** `inferrax`'s GPU single-command-buffer fast path in `src/checkpoint.rs` requires `group_size == 64` (`4-bit`/`8-bit`), and explicitly excludes Qwen4's `.shared_expert.` projections from `--quant mxfp4` on-load requantization. Because `oQ4e-mtp` stores all 120 `mlp.shared_expert.{gate,up,down}_proj` tensors as `8-bit / group_size 128` (plus 128 `4-bit / g32` n-gram shards), every layer falls back to host syncs (`31,115` waits over `127` tokens ≈ 245 waits/tok), capping decode at ~44–48 tok/s (and hurting DFlash-2 prose to 19.5 tok/s). Additionally, `inferrax` needs a standalone `tokenizer.json` (absent in `oQ4e-mtp`), relies on prompt injection rather than constrained grammar for `json_schema`, and its headline 180–275 tok/s Qwen4 numbers depend on M5 NAX + uniform `4-bit g64` MLX checkpoints.
+- **Decision:** Kept `Qwen4-35B-A3B` on **`oMLX 0.8.7` + DFlash-2 + `xgrammar`** (3–3.8× faster decode, faster prefill, hard schema enforcement) and removed `inferrax` and the temporary Rust toolchain. *(Worth revisiting later specifically if we decide to host a 95B-class MoE like **Mistral Large 5 95B-A7B** in ~23 GiB via bounded SLRU expert slabs.)*
+
+---
 
 ### 2026-12-20 — `llama.cpp` (`6a72ead8`) vs `oMLX 0.8.7` Head-to-Head on Muse Glimmer 1.5; Qwen4 Upgraded to `oMLX 0.8.7`
 
