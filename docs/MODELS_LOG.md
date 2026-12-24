@@ -6,11 +6,12 @@ All measurements are single-user on an **Apple M2 Max (64 GB unified memory, 400
 
 ---
 
-## Current Active Lineup (as of 2026-12-23)
+## Current Active Lineup (as of 2026-12-24)
 
 | Model | Engine | Quant / Drafter | Context | Disk / RSS | Prefill | Decode | Role |
 |---|---|---|---|---|---|---|---|
-| **Qwen4-35B-A3B** | oMLX `0.8.7` (`openai`) | `oQ4e-mtp` + DFlash-2 (`qwen4_ple_ssd_offload`, 8 GB RAM hot cache, `xgrammar`) | 128K | 33.5 GB / ~24 GB phys | **~807–890 tok/s** (2.5–3.3s cold / **0.19s** warm TTFT) | **~84–172 tok/s** (`144` code, `84` prose, `172` math) | Fast daily driver & tool-use MoE |
+| **Qwen4-35B-A3B** | oMLX `0.8.7` (`openai`) | `oQ4e-mtp` + DFlash-2 (`qwen4_ple_ssd_offload`, 8 GB RAM hot cache, `xgrammar`) | 512K | 33.5 GB / ~24 GB phys | **~807–890 tok/s** (2.5–3.3s cold / **0.19s** warm TTFT) | **~84–172 tok/s** (`144` code, `84` prose, `172` math) | Fast daily driver & tool-use MoE |
+| **Qwen4-35B-A3B-Uncensored** | oMLX `0.8.7` (`openai`) | `dsif2012` `oQ4e-mtp` + DFlash-2 (`qwen4_ple_ssd_offload`, 8 GB RAM hot cache, `xgrammar`) | 512K | 32.8 GB / ~23 GB phys | **~831 tok/s** (3.22s cold @ 2.68K) | **~80–171 tok/s** (`138` code, `80` prose, `171` math) | Fast uncensored VLM/MoE |
 | **Nemotron-3.5-Lightning-30B** | llama.cpp `1.2.0-dev` (`6a72ead8`) | `Q8_0` (hybrid Mamba/attn MoE, 3B active) | 128K | 31 GB / ~39 GiB | **~855–888 tok/s** | **~65–69 tok/s** | High-precision fast reasoning & prefill |
 | **Muse-Glimmer-1.5-30B** | llama.cpp `1.2.0-dev` (`6a72ead8`, `openai`) | `UD-Q4_K_XL` (INT4 QAT) + DFlash-2 `Q4_K_M` (`n_max=7`) + `BF16` vision/video `mmproj` | 256K | 21.4 GB / 25.0 GiB | **~172 tok/s** (0.63s warm TTFT @ 2.2K) | **~35–42 tok/s** code/math/tools/vision · **~23 tok/s** prose | Heavy agentic coding, long context, vision/video |
 | **Inkling-2-Mini** | oMLX `0.8.2` (`openai`) | `oQ4e-mtp` (26B-A3B MoE + MTP) | 128K | 15.7 GB | 1.6–7s warm TTFT @ 12–25K | **~27–49 tok/s** | Compact multimodal / general MoE |
@@ -31,6 +32,24 @@ All measurements are single-user on an **Apple M2 Max (64 GB unified memory, 400
 ---
 
 ## Change & Benchmark Log
+
+### 2026-12-24 — Added `Qwen4-35B-A3B-Uncensored` (`oQ4e-mtp` + DFlash-2) & `/v1/models` Context Advertising
+
+**Router `/v1/models` Context Window Discovery**
+- Updated `hub/hubconfig.py` and `hub/llm_router.py` so `GET /v1/models` advertises `context_length` and `max_model_len` per model (explicit `context_length` in `hub.json`, else auto-inferred from `-c` / `--ctx-size` / `--context` / `--max-model-len` CLI flags). Clients such as Hermes now pick up the real context window automatically without per-client overrides (`524,288` for Qwen4 models, `262,144` for Muse Glimmer 1.5, `131,072` for Nemotron / Inkling / Qwen3.8).
+
+**Added: `Qwen4-35B-A3B-Uncensored` (`qwen4-uncensored`)**
+- Weights: `dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp` (32.8 GiB, ~4.96 bpw mixed-precision MLX `oQ4e` of `OpenUncensored/Qwen4-35B-A3B-Uncensored` with MTP head preserved) served on `oMLX 0.8.7` (`xgrammar 0.2.9`, `trust_remote_code: true`, `qwen4_ple_ssd_offload: true`, RAM-only 8 GB hot cache) paired with the shared `Qwen4-35B-A3B-Dflash2` drafter (target-verified, preserving exact uncensored target tokens).
+- `tools/check_hub.py`: **6/6 PASS** (`stream split` 0.6s, `tool call` 0.9s, `json_schema` 0.6s, `reasoning none` 0.2s).
+- Measured on M2 Max 64 GB (`phys_footprint: 23 GB`, `rss: 12.7 GiB`):
+  - Greedy coding (`t=0`, `none`): **138.0 tok/s** (0.26s TTFT)
+  - Sampled coding (`t=0.7`, `none`): **129.0 tok/s** (0.24s TTFT)
+  - Greedy prose (`t=0`, `none`): **80.1 tok/s** (0.24s TTFT)
+  - Math reasoning (`low`, `401`): **171.4 tok/s** (0.25s TTFT, PASS)
+  - 2.68K cold prefill: **~831 tok/s** (3.22s TTFT, 113–145 tok/s decode)
+  - Parallel 2-tool call: **2/2 PASS** (1.14s) · `json_schema`: **PASS (`xgrammar`)** (0.21s) · Vision (`128×128` PNG): **0.38s TTFT** (PASS)
+
+---
 
 ### 2026-12-23 — `erfanzar/inferrax` (`0.1.0`, Metal 4.0) vs `oMLX 0.8.7` Head-to-Head on `Qwen4-35B-A3B`
 

@@ -47,6 +47,19 @@
                   "--host", "127.0.0.1", "--port", "{port}", "--headless", "--hot-cache-max-size", "8GB"]
     },
     {
+      "id": "Qwen4-35B-A3B-Uncensored",
+      "key": "qwen4-uncensored",
+      "engine": "openai",
+      "params": "35B-A3B",
+      "size": "32.8 GB",
+      "context_length": 524288,
+      "server_port": 8105,
+      "proxy_port": 8106,
+      "_comment": "dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp on oMLX 0.8.7+; model-dir holds a symlink Qwen4-35B-A3B-Uncensored -> ~/models/Qwen4-35B-A3B-Uncensored-oQ4e-mtp.",
+      "command": ["~/omlx/bin/omlx", "serve", "--model-dir", "~/.config/llmhub/omlx-qwen4-uncensored-models",
+                  "--host", "127.0.0.1", "--port", "{port}", "--headless", "--hot-cache-max-size", "8GB"]
+    },
+    {
       "id": "Nemotron-3.5-Lightning-30B",
       "key": "nemotron",
       "engine": "llama.cpp",
